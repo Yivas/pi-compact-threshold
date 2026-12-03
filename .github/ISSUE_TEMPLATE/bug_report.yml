@@ -1,0 +1,25 @@
+name: Bug report
+description: Report a problem in pi-compact-threshold
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened
+      description: Describe what went wrong and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Include a minimal config and reproduction steps without personal paths or secrets.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: pi-compact-threshold version, Pi version, Node.js version, and OS.
+    validations:
+      required: true

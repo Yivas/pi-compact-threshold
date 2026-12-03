@@ -1,0 +1,18 @@
+name: Feature request
+description: Propose a change or improvement to pi-compact-threshold
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or need
+      description: Describe the workflow gap or pain point.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe how you expect the command, menu, or configuration to behave.
+    validations:
+      required: true
