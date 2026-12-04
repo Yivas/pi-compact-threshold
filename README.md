@@ -1,20 +1,96 @@
 # pi-compact-threshold
 
-Pi extension that sets custom auto-compaction thresholds for the active model, any specific model, or an entire provider without altering model context limits.
+Set when Pi compacts the conversation context: an absolute token budget or a percentage of the model window, per model or per provider. The extension only moves the trigger earlier. It never changes the model context window, and it never delays, cancels, or replaces Pi's own auto-compaction.
 
-## Status
+Requires Pi with extension support and Node.js 22.6 or later, because the checks run TypeScript through `--experimental-strip-types`.
 
-Planned. Repository scaffold is in place and implementation has not started yet. Installation and usage instructions will be added once the first working build is ready.
+## Install
 
-## Planned features
+From a local checkout:
 
-- Interactive `/compact-threshold` menu in Pi's TUI.
-- Thresholds configured in absolute tokens (such as `120000` or `120k`) or percentage of the model context window (such as `60%`).
-- Targets for the active model, any model via a `/model`-style searchable picker, or a full provider.
-- Global configuration stored in the Pi agent directory with precedence: specific model, then provider, then Pi's native default.
-- Automatic compaction triggered between tool turns and before new turns, matching Pi's native auto-compaction timing.
-- Local only, with no network calls, telemetry, or subprocesses.
+```bash
+pi install ./pi-compact-threshold
+```
 
-## Collaboration and license
+The package is not published on npm yet. Once it is, the source will be `pi install npm:pi-compact-threshold`.
 
-This repository uses an open source collaborative model under the [MIT License](LICENSE). Bug reports, feature proposals, and pull requests are welcome once implementation begins. See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [SECURITY.md](SECURITY.md), and [CHANGELOG.md](CHANGELOG.md).
+## Use it
+
+`/compact-threshold` opens a menu in Pi's TUI:
+
+- set a threshold for the model in use;
+- pick any model with a search over provider, model id, or display name;
+- pick a provider to cover all of its models;
+- review, change, or delete stored rules.
+
+The same command works without the menu, including in print and JSON modes:
+
+```text
+/compact-threshold 120k        tokens for the active model
+/compact-threshold 1.5m        tokens with a suffix
+/compact-threshold 60%         percentage of the model window
+/compact-threshold status      resolved rule, native trigger point, usage, guard state
+/compact-threshold reset       remove the active model rule
+/compact-threshold reset all   remove every rule
+```
+
+When a rule applies to the active model, Pi's status line shows the resolved threshold, for example `compact@120k (60%)`.
+
+## Configure
+
+Rules live in one global file, `<agent dir>/compact-threshold.json`, which respects `PI_CODING_AGENT_DIR` and defaults to `~/.pi/agent`:
+
+```json
+{
+	"version": 1,
+	"models": {
+		"anthropic/claude-sonnet-4-5": { "mode": "percent", "value": 60 }
+	},
+	"providers": {
+		"openai": { "mode": "tokens", "value": 120000 }
+	}
+}
+```
+
+Model keys use `provider/modelId` and split on the first slash only, so model ids that contain slashes stay addresses. A percentage is greater than 0 and below 100 and is stored rounded to one decimal; a token count is a positive integer. Resolution is strict: model rule, then provider rule, then Pi's native behaviour with no intervention.
+
+## When it acts
+
+The extension reads context usage before a turn, at the end of each turn, and when a run finishes. It asks Pi to compact only once a run has ended, because a compaction request aborts whatever operation is in flight; a turn is never cut short.
+
+Three cases leave Pi entirely in charge:
+
+| Case                                                  | Behaviour                                              |
+| ----------------------------------------------------- | ------------------------------------------------------ |
+| Threshold at or above the context window              | No intervention                                        |
+| Threshold at or above `contextWindow - reserveTokens` | Pi's own check fires first, so the extension stays out |
+| `compaction.enabled` is `false` in Pi's settings      | Nothing runs                                           |
+
+`reserveTokens` defaults to 16384 and can be set globally or per model in Pi's `settings.json`. Because of the second case, a high percentage such as 95% can be inert on a model whose window is already covered by Pi's own reserve; the menu marks those entries.
+
+## Anti-loop guard
+
+A compaction that leaves the context at or above the threshold would fire again on the next turn. The guard prevents that. After requesting a compaction it waits for a fresh usage reading and re-arms only when the context falls below the threshold minus a 10% margin. A rule is paused for the rest of the session, and reported once, when a compaction does not reduce the context below the threshold or when two compactions in a row fail. Changing the model, changing the threshold, or starting a session re-arms it.
+
+## Limits
+
+- Configuration is global only; there is no per-project file.
+- The only file written is the configuration above. Writes are atomic, a corrupt file is preserved as `compact-threshold.json.corrupt-<timestamp>` before being replaced, and a file from a newer version is never overwritten.
+- No network calls, telemetry, or subprocesses.
+- The menu needs TUI mode; other modes answer with text.
+
+## Development
+
+```bash
+npm install
+npm run format:check
+npm run lint
+npm run typecheck
+npm test
+npm run build
+npm run pack:check
+```
+
+`npm test` runs 56 tests with `node --test`.
+
+Bug reports, feature proposals, and pull requests are welcome under the [MIT License](LICENSE); see [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [SECURITY.md](SECURITY.md), and [CHANGELOG.md](CHANGELOG.md).

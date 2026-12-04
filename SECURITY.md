@@ -2,8 +2,8 @@
 
 ## Supported versions
 
-| Version | Supported |
-| --- | --- |
+| Version    | Supported      |
+| ---------- | -------------- |
 | Unreleased | In development |
 
 ## Scope
