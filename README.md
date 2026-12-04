@@ -91,6 +91,6 @@ npm run build
 npm run pack:check
 ```
 
-`npm test` runs 56 tests with `node --test`.
+`npm test` runs the suite with `node --test`.
 
 Bug reports, feature proposals, and pull requests are welcome under the [MIT License](LICENSE); see [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [SECURITY.md](SECURITY.md), and [CHANGELOG.md](CHANGELOG.md).
