@@ -12,6 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Strict rule precedence: model rule, then provider rule, then Pi's native auto-compaction.
 - Thresholds in absolute tokens (`120000`, `120k`, `1.5m`) or as a percentage of the model context window (`60%`).
 - `/compact-threshold` interactive menu with the active model, a searchable model picker, a provider picker, and rule review or removal.
+- `/threshold` as a short alias of `/compact-threshold` with the same arguments, so typing `/th` never lists Pi's own `/compact` as the nearest match.
 - Text subcommands that work without the menu: `status`, a threshold value, `reset`, `reset all`, and `help`.
 - Automatic compaction request when a run has settled and the resolved threshold is crossed, with an event-driven anti-loop guard that pauses after an inconclusive compaction or repeated failures.
 - Status line entry for the active rule and a `package.json` manifest for Pi, plus the TypeScript toolchain, ESLint, Prettier, CI workflow, and test suites for configuration, threshold resolution, target catalogues, and Pi wiring.
