@@ -23,6 +23,8 @@ The package is not published on npm yet. Once it is, the source will be `pi inst
 - pick a provider to cover all of its models;
 - review, change, or delete stored rules.
 
+`/threshold` is a short alias for the same command, with the same arguments. Use it to avoid the autocomplete clash with Pi's own `/compact`: typing `/comp` lists `/compact` first, and picking that one compacts straight away.
+
 The same command works without the menu, including in print and JSON modes:
 
 ```text

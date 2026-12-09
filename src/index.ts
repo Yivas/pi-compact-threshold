@@ -371,7 +371,7 @@ export default function compactThresholdExtension(pi: ExtensionAPI): void {
 		if (lowered === "help" || lowered === "-h" || lowered === "--help") {
 			ctx.ui.notify(
 				[
-					"/compact-threshold opens the menu.",
+					"/compact-threshold opens the menu. /threshold is the short alias.",
 					"/compact-threshold 120k | 1.5m | 60% sets the rule for the active model.",
 					"/compact-threshold status shows the resolved rule and context usage.",
 					"/compact-threshold reset removes the active model's rule; `reset all` clears every rule.",
@@ -388,7 +388,10 @@ export default function compactThresholdExtension(pi: ExtensionAPI): void {
 		applyRuleToCurrentModel(ctx, parsed.rule);
 	};
 
-	pi.registerCommand("compact-threshold", {
+	// Both names share one definition. The short alias exists because `/compact`
+	// is Pi's own command: typing `/comp` surfaces `/compact` first, and picking
+	// it by mistake compacts immediately. `/threshold` cannot be confused with it.
+	const thresholdCommand = {
 		description: "Configure when Pi auto-compacts context (menu, tokens, percentage or reset)",
 		getArgumentCompletions: (prefix: string) => {
 			const options = [
@@ -407,10 +410,13 @@ export default function compactThresholdExtension(pi: ExtensionAPI): void {
 			const matches = options.filter((option) => option.startsWith(prefix));
 			return matches.length > 0 ? matches.map((value) => ({ value, label: value })) : null;
 		},
-		handler: async (args, ctx) => {
+		handler: async (args: string, ctx: ExtensionContext) => {
 			await handleCommand(args, ctx);
 		},
-	});
+	};
+
+	pi.registerCommand("compact-threshold", thresholdCommand);
+	pi.registerCommand("threshold", thresholdCommand);
 
 	pi.on("session_start", (_event, ctx) => {
 		reportedIssues = new Set<string>();

@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { after, beforeEach, describe, it } from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import compactThresholdExtension from "../src/index.ts";
-import { modelRuleKey, readConfig, writeConfig } from "../src/config.ts";
+import { createEmptyConfig, modelRuleKey, readConfig, writeConfig } from "../src/config.ts";
 
 type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
 
@@ -22,6 +22,9 @@ interface Harness {
 	ctx: FakeContext;
 	emit(event: string, payload?: Record<string, unknown>): void;
 	runCommand(args: string): Promise<void>;
+	runCommandAs(name: string, args: string): Promise<void>;
+	commandNames(): string[];
+	commandHandler(name: string): unknown;
 	notifications: { message: string; type: string }[];
 	statuses: (string | undefined)[];
 }
@@ -120,6 +123,13 @@ function createHarness(
 			assert.ok(command, "command is registered");
 			await command.handler(args, ctx as unknown as ExtensionContext);
 		},
+		runCommandAs: async (name: string, args: string) => {
+			const command = commands.get(name);
+			assert.ok(command, `command ${name} is registered`);
+			await command.handler(args, ctx as unknown as ExtensionContext);
+		},
+		commandNames: () => [...commands.keys()],
+		commandHandler: (name: string) => commands.get(name)?.handler,
 	};
 }
 
@@ -406,6 +416,37 @@ describe("compact-threshold integration", () => {
 		});
 		await harness.runCommand("reset");
 		assert.match(harness.notifications.at(-1)?.message ?? "", /provider rule 50% applies/);
+	});
+
+	it("registers the short alias with the same handler as the full command", async () => {
+		harness = createHarness();
+		process.env.PI_CODING_AGENT_DIR = harness.agentDir;
+		harness.ctx.mode = "print";
+		mkdirSync(harness.agentDir, { recursive: true });
+		writeConfig(harness.agentDir, createEmptyConfig());
+		const names = harness.commandNames();
+		assert.ok(names.includes("compact-threshold"), "the full command is registered");
+		assert.ok(names.includes("threshold"), "the short alias is registered");
+		assert.equal(
+			harness.commandHandler("threshold"),
+			harness.commandHandler("compact-threshold"),
+			"the alias and the full command share one handler",
+		);
+
+		await harness.runCommandAs("threshold", "60%");
+		const stored = readConfig(harness.agentDir);
+		assert.deepEqual(stored.config.models[modelRuleKey(MODEL.provider, MODEL.id)], {
+			mode: "percent",
+			value: 60,
+		});
+
+		harness.emit("session_start");
+		await harness.runCommandAs("threshold", "status");
+		assert.match(
+			harness.notifications.at(-1)?.message ?? "",
+			/guard: /,
+			"status answers through the alias",
+		);
 	});
 
 	it("reports a broken configuration file once per session", async () => {
