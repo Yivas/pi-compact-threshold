@@ -18,6 +18,7 @@ import {
 	type ExtensionAPI,
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { buildBoundaryCompactionDraft, isNothingToCompactMessage } from "./compaction.ts";
 import {
 	type CompactThresholdConfig,
 	CONFIG_FILE_NAME,
@@ -44,6 +45,9 @@ import { openThresholdMenu } from "./ui.ts";
 
 /** Key used for the status line entry. */
 const STATUS_KEY = "compact-threshold";
+
+/** Pi's default recent-token budget kept out of compaction summaries. */
+const DEFAULT_KEEP_RECENT_TOKENS = 20_000;
 
 /** Gathers the models offered by the current session. */
 function sessionModels(ctx: ExtensionContext): CatalogModel[] {
@@ -78,6 +82,7 @@ export default function compactThresholdExtension(pi: ExtensionAPI): void {
 	let config: CompactThresholdConfig = createEmptyConfig();
 	let guard: GuardState = initialGuardState();
 	let reportedIssues = new Set<string>();
+	let reportedCompactionErrors = new Set<string>();
 
 	const reloadConfig = (ctx?: ExtensionContext): void => {
 		agentDir = getAgentDir();
@@ -106,14 +111,20 @@ export default function compactThresholdExtension(pi: ExtensionAPI): void {
 
 	const compactionSettings = (
 		model: ThresholdModel,
-	): { enabled: boolean; reserveTokens: number } => {
+	): { enabled: boolean; reserveTokens: number; keepRecentTokens: number } => {
 		const settings = pi.getSettings();
 		const compaction = settings.compaction;
 		const override = compaction?.modelOverrides?.[modelRuleKey(model.provider, model.id)];
 		const reserve = override?.reserveTokens ?? compaction?.reserveTokens ?? DEFAULT_RESERVE_TOKENS;
+		const keepRecent =
+			override?.keepRecentTokens ?? compaction?.keepRecentTokens ?? DEFAULT_KEEP_RECENT_TOKENS;
 		return {
 			enabled: compaction?.enabled ?? true,
 			reserveTokens: typeof reserve === "number" && reserve >= 0 ? reserve : DEFAULT_RESERVE_TOKENS,
+			keepRecentTokens:
+				typeof keepRecent === "number" && Number.isSafeInteger(keepRecent) && keepRecent >= 0
+					? keepRecent
+					: DEFAULT_KEEP_RECENT_TOKENS,
 		};
 	};
 
@@ -165,25 +176,91 @@ export default function compactThresholdExtension(pi: ExtensionAPI): void {
 		ctx.ui.notify(`pi-compact-threshold: ${messages[notice]}`, "warning");
 	};
 
-	const requestCompaction = (ctx: ExtensionContext): void => {
+	const notifyCompactionError = (ctx: ExtensionContext, message: string): void => {
+		if (reportedCompactionErrors.has(message)) {
+			return;
+		}
+		reportedCompactionErrors.add(message);
+		ctx.ui.notify(`pi-compact-threshold: ${message}`, "warning");
+	};
+
+	const leaveNothingToCompactPending = (ctx: ExtensionContext): void => {
+		if (guard.phase !== "latched") {
+			guard = { ...guard, phase: "idle", latchReason: null };
+		}
+		refreshStatus(ctx);
+	};
+
+	const requestCompaction = (ctx: ExtensionContext): Promise<void> => {
 		guard = reduceGuard(guard, { type: "compaction-started" }).state;
 		refreshStatus(ctx);
-		try {
-			ctx.compact({
-				onComplete: () => {
-					guard = reduceGuard(guard, { type: "compaction-finished" }).state;
-					refreshStatus(ctx);
-				},
-				onError: (error) => {
-					// The guard listens to session_compact_failed, which covers
-					// extension, manual and native compactions without double counting.
-					ctx.ui.notify(`pi-compact-threshold: compaction failed (${error.message}).`, "warning");
-				},
-			});
-		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			ctx.ui.notify(`pi-compact-threshold: could not start compaction (${message}).`, "warning");
+		return new Promise<void>((resolve) => {
+			try {
+				ctx.compact({
+					onComplete: () => {
+						guard = reduceGuard(guard, { type: "compaction-finished" }).state;
+						refreshStatus(ctx);
+						resolve();
+					},
+					onError: (error) => {
+						if (isNothingToCompactMessage(error.message)) {
+							leaveNothingToCompactPending(ctx);
+							resolve();
+							return;
+						}
+						// The guard listens to session_compact_failed, which covers
+						// extension, manual and native compactions without double counting.
+						notifyCompactionError(ctx, `compaction failed (${error.message}).`);
+						resolve();
+					},
+				});
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				if (isNothingToCompactMessage(message)) {
+					leaveNothingToCompactPending(ctx);
+					resolve();
+					return;
+				}
+				notifyCompactionError(ctx, `could not start compaction (${message}).`);
+				resolve();
+			}
+		});
+	};
+
+	/**
+	 * Feeds the current usage into the guard. Returns null when Pi's native path
+	 * is in charge (no model, compaction disabled, or the threshold is not active).
+	 */
+	const checkUsage = (ctx: ExtensionContext) => {
+		const model = currentModel(ctx);
+		if (!model) {
+			return null;
 		}
+		const settings = compactionSettings(model);
+		if (!settings.enabled) {
+			guard = reduceGuard(guard, { type: "reset" }).state;
+			return null;
+		}
+		const resolved = resolveFor(ctx);
+		if (resolved?.status !== "active") {
+			guard = reduceGuard(guard, { type: "reset" }).state;
+			return null;
+		}
+		const usage = ctx.getContextUsage();
+		const tokens = usage?.tokens ?? null;
+		const outcome = reduceGuard(guard, {
+			type: "usage",
+			tokens,
+			thresholdTokens: resolved.thresholdTokens,
+			contextWindow: resolved.contextWindow,
+		});
+		if (outcome.fire && tokens !== null && tokens > resolved.nativeThresholdTokens) {
+			// Pi's own threshold compaction owns this crossing. Requesting a manual
+			// compaction or returning a boundary draft here would replace Pi's native
+			// path and drop session_before_compact/session_compact with reason threshold.
+			return null;
+		}
+		return { settings, resolved, outcome };
 	};
 
 	/**
@@ -192,27 +269,11 @@ export default function compactThresholdExtension(pi: ExtensionAPI): void {
 	 * must never cut a turn short.
 	 */
 	const evaluate = (ctx: ExtensionContext, mayCompact: boolean): void => {
-		const model = currentModel(ctx);
-		if (!model) {
+		const check = checkUsage(ctx);
+		if (!check) {
 			return;
 		}
-		const settings = compactionSettings(model);
-		if (!settings.enabled) {
-			guard = reduceGuard(guard, { type: "reset" }).state;
-			return;
-		}
-		const resolved = resolveFor(ctx);
-		if (!resolved || resolved.status !== "active") {
-			guard = reduceGuard(guard, { type: "reset" }).state;
-			return;
-		}
-		const usage = ctx.getContextUsage();
-		const outcome = reduceGuard(guard, {
-			type: "usage",
-			tokens: usage?.tokens ?? null,
-			thresholdTokens: resolved.thresholdTokens,
-			contextWindow: resolved.contextWindow,
-		});
+		const { outcome } = check;
 		if (outcome.notice) {
 			notifyLatch(ctx, outcome.notice);
 		}
@@ -222,7 +283,7 @@ export default function compactThresholdExtension(pi: ExtensionAPI): void {
 		}
 		guard = outcome.state;
 		if (outcome.fire) {
-			requestCompaction(ctx);
+			void requestCompaction(ctx);
 		}
 	};
 
@@ -420,6 +481,7 @@ export default function compactThresholdExtension(pi: ExtensionAPI): void {
 
 	pi.on("session_start", (_event, ctx) => {
 		reportedIssues = new Set<string>();
+		reportedCompactionErrors = new Set<string>();
 		reloadConfig(ctx);
 		guard = initialGuardState();
 		refreshStatus(ctx);
@@ -430,14 +492,85 @@ export default function compactThresholdExtension(pi: ExtensionAPI): void {
 		refreshStatus(ctx);
 	});
 
+	pi.on("input", async (event, ctx) => {
+		if (event.streamingBehavior !== undefined || !ctx.isIdle()) {
+			return { action: "continue" };
+		}
+		const check = checkUsage(ctx);
+		if (!check) {
+			return { action: "continue" };
+		}
+		const { outcome } = check;
+		if (outcome.notice) {
+			notifyLatch(ctx, outcome.notice);
+		}
+		if (!outcome.fire) {
+			guard = outcome.state;
+			return { action: "continue" };
+		}
+		guard = outcome.state;
+		await requestCompaction(ctx);
+		return { action: "continue" };
+	});
+
 	pi.on("before_agent_start", (_event, ctx) => {
 		// Recorded, not acted on: Pi is busy while a run starts, and requesting
 		// compaction here would abort the turn the user just sent.
 		evaluate(ctx, false);
 	});
 
-	pi.on("turn_end", (_event, ctx) => {
-		evaluate(ctx, false);
+	pi.on("turn_end", async (event, ctx) => {
+		if (event.outcome === "aborted") {
+			return;
+		}
+		const check = checkUsage(ctx);
+		if (!check) {
+			return;
+		}
+		const { settings, outcome } = check;
+		if (outcome.notice) {
+			notifyLatch(ctx, outcome.notice);
+		}
+		if (!outcome.fire) {
+			guard = outcome.state;
+			return;
+		}
+		const hasQueuedMessages =
+			typeof ctx.hasPendingMessages === "function" && ctx.hasPendingMessages();
+		const hasContinuation =
+			event.continue === true || event.toolResults.length > 0 || hasQueuedMessages;
+		if (!hasContinuation) {
+			// A natural stop leaves the crossing pending for agent_settled.
+			return;
+		}
+		const pendingGuard = guard;
+		guard = outcome.state;
+		const result = await buildBoundaryCompactionDraft(ctx, settings);
+		if (!result.ok) {
+			if (result.reason === "nothing-to-compact") {
+				// No summarizable history yet: leave the crossing pending without
+				// counting a failure, so a later turn can produce the draft.
+				guard = pendingGuard;
+				return;
+			}
+			const failure = reduceGuard(
+				guard,
+				result.reason === "aborted"
+					? { type: "compaction-cancelled" }
+					: { type: "compaction-failed" },
+			);
+			guard = failure.state;
+			if (failure.notice) {
+				notifyLatch(ctx, failure.notice);
+			} else if (result.reason === "failed") {
+				notifyCompactionError(ctx, `compaction failed (${result.error ?? "unknown error"}).`);
+			}
+			refreshStatus(ctx);
+			return;
+		}
+		guard = reduceGuard(guard, { type: "compaction-finished" }).state;
+		refreshStatus(ctx);
+		return { entries: [...event.entries, result.draft] };
 	});
 
 	pi.on("agent_settled", (_event, ctx) => {
@@ -456,6 +589,10 @@ export default function compactThresholdExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_compact_failed", (event, ctx) => {
+		if (!event.aborted && isNothingToCompactMessage(event.errorMessage)) {
+			leaveNothingToCompactPending(ctx);
+			return;
+		}
 		const outcome = event.aborted
 			? reduceGuard(guard, { type: "compaction-cancelled" })
 			: reduceGuard(guard, { type: "compaction-failed" });
