@@ -6,13 +6,15 @@ Requires Pi with extension support and Node.js 22.6 or later, because the checks
 
 ## Install
 
-From a local checkout:
+```bash
+pi install npm:pi-compact-threshold
+```
+
+Or from a local checkout:
 
 ```bash
 pi install ./pi-compact-threshold
 ```
-
-The package is not published on npm yet. Once it is, the source will be `pi install npm:pi-compact-threshold`.
 
 ## Use it
 

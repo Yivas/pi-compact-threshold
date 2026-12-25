@@ -1,6 +1,6 @@
 {
 	"name": "pi-compact-threshold",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "Configure when Pi triggers automatic context compaction, per model or per provider, without changing the model context window.",
 	"type": "module",
 	"license": "MIT",
